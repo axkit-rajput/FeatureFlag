@@ -6,6 +6,7 @@ import {
   RolloutConfig,
   TargetingRule,
 } from '../types';
+import { ConflictError, NotFoundError } from '../errors';
 
 export class FlagStore implements FlagRepository {
   private flags: Map<string, FlagConfig> = new Map();
@@ -13,7 +14,7 @@ export class FlagStore implements FlagRepository {
   async create(input: CreateFlagInput): Promise<FlagConfig> {
     const existing = await this.getByKey(input.key);
     if (existing) {
-      throw new Error(`Flag with key "${input.key}" already exists`);
+      throw new ConflictError(`Flag with key "${input.key}" already exists`);
     }
 
     const now = new Date().toISOString();
@@ -54,7 +55,7 @@ export class FlagStore implements FlagRepository {
   ): Promise<FlagConfig> {
     const flag = this.flags.get(id);
     if (!flag) {
-      throw new Error(`Flag with id "${id}" not found`);
+      throw new NotFoundError(`Flag with id "${id}" not found`);
     }
 
     const updated: FlagConfig = { ...flag, ...changes, updatedAt: new Date().toISOString() };
@@ -65,7 +66,7 @@ export class FlagStore implements FlagRepository {
   async setRules(id: string, rules: TargetingRule[]): Promise<FlagConfig> {
     const flag = this.flags.get(id);
     if (!flag) {
-      throw new Error(`Flag with id "${id}" not found`);
+      throw new NotFoundError(`Flag with id "${id}" not found`);
     }
 
     const updated: FlagConfig = { ...flag, rules, updatedAt: new Date().toISOString() };
@@ -76,7 +77,7 @@ export class FlagStore implements FlagRepository {
   async setRollout(id: string, rollout: RolloutConfig | null): Promise<FlagConfig> {
     const flag = this.flags.get(id);
     if (!flag) {
-      throw new Error(`Flag with id "${id}" not found`);
+      throw new NotFoundError(`Flag with id "${id}" not found`);
     }
 
     const updated: FlagConfig = { ...flag, rollout, updatedAt: new Date().toISOString() };
