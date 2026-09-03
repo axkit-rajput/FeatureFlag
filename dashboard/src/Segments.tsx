@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Modal } from './Modal';
-import { apiFetch } from './api';
+import { apiFetch, readErrorMessage } from './api';
 
 interface SegmentCondition {
   attribute: string;
@@ -42,7 +42,7 @@ function Segments() {
       const response = await apiFetch('/segments');
 
       if (!response.ok) {
-        throw new Error(`Request failed: ${response.status}`);
+        throw new Error(await readErrorMessage(response, 'Failed to load segments'));
       }
 
       const data = await response.json();
@@ -87,19 +87,11 @@ function Segments() {
         }),
       });
 
-      if (response.status === 409) {
-        const body = await response.json();
-
-        setCreateError(
-          body.error ??
-            'A segment with that name already exists.'
-        );
-
-        return;
-      }
-
       if (!response.ok) {
-        throw new Error(`Request failed: ${response.status}`);
+        // Covers 400 (invalid name), 409 (duplicate) and 500 (server/database)
+        // alike — the API always explains itself in the body.
+        setCreateError(await readErrorMessage(response, 'Failed to create segment'));
+        return;
       }
 
       setNewName('');
@@ -135,7 +127,7 @@ function Segments() {
       );
 
       if (!response.ok) {
-        throw new Error(`Request failed: ${response.status}`);
+        throw new Error(await readErrorMessage(response, 'Failed to delete segment'));
       }
 
       setSegments((prev) =>
