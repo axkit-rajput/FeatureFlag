@@ -1,4 +1,5 @@
 import Fastify from 'fastify';
+import type { FastifyReply, FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
 import { Pool } from 'pg';
 import Redis from 'ioredis';
@@ -18,8 +19,63 @@ import { SegmentStore } from './repositories/segmentStore';
 import { ExperimentStore } from './repositories/experimentStore';
 import { AuditStore } from './repositories/auditStore';
 import { config } from './config';
+import { ConflictError, NotFoundError } from './errors';
+import { findMissingTables } from './db/migrate';
 
 type FlagPatchBody = Partial<Pick<Flag, 'description' | 'enabled' | 'defaultValue'>>;
+
+/**
+ * Body schemas. Fastify rejects a malformed payload with 400 before the handler
+ * runs, so a missing key no longer reaches Postgres as a NOT NULL violation.
+ * Unknown properties are left alone — the dashboard sends a few extras.
+ */
+const createFlagBodySchema = {
+  type: 'object',
+  required: ['key'],
+  properties: {
+    key: { type: 'string', minLength: 1, maxLength: 255 },
+    description: { type: 'string', maxLength: 2000 },
+    defaultValue: { type: 'boolean' },
+  },
+} as const;
+
+const createSegmentBodySchema = {
+  type: 'object',
+  required: ['name'],
+  properties: {
+    name: { type: 'string', minLength: 1, maxLength: 255 },
+    conditions: { type: 'array' },
+  },
+} as const;
+
+/**
+ * Maps a thrown error onto a status code.
+ *
+ * These handlers used to funnel every error into one status — create returned
+ * 409 and update returned 404 no matter the cause — so an unreachable database
+ * or a missing table was reported to the dashboard as "already exists".
+ */
+function sendError(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  err: unknown,
+  context: string
+): FastifyReply {
+  if (err instanceof ConflictError) {
+    return reply.code(409).send({ error: err.message });
+  }
+
+  if (err instanceof NotFoundError) {
+    return reply.code(404).send({ error: err.message });
+  }
+
+  request.log.error({ err }, context);
+
+  return reply.code(500).send({
+    error: err instanceof Error ? err.message : context,
+    code: (err as { code?: string } | null)?.code,
+  });
+}
 
 export function buildServer(pool?: Pool, redisClient?: Redis) {
   const app = Fastify({ logger: !config.isTest });
@@ -34,7 +90,8 @@ export function buildServer(pool?: Pool, redisClient?: Redis) {
     if (request.url === '/health' || request.method === 'OPTIONS') return;
     const providedKey = request.headers['x-api-key'];
     if (providedKey !== config.apiKey) {
-      reply.code(401).send({ error: 'Unauthorized: missing or invalid API key' });
+      // Returning the reply is how an async hook interrupts the lifecycle.
+      return reply.code(401).send({ error: 'Unauthorized: missing or invalid API key' });
     }
   });
 
@@ -61,12 +118,27 @@ export function buildServer(pool?: Pool, redisClient?: Redis) {
 
   app.get('/health', async () => {
     const checks: Record<string, string> = {};
+    let missingTables: string[] = [];
 
     try {
       await dbPool.query('SELECT 1');
       checks.postgres = 'ok';
     } catch {
       checks.postgres = 'error';
+    }
+
+    // `SELECT 1` succeeds against a database with no tables at all, which is how
+    // an unmigrated deployment managed to report itself healthy while every
+    // flag route returned `relation "flags" does not exist`.
+    if (checks.postgres === 'ok') {
+      try {
+        missingTables = await findMissingTables(dbPool);
+        checks.schema = missingTables.length === 0 ? 'ok' : 'missing_tables';
+      } catch {
+        checks.schema = 'error';
+      }
+    } else {
+      checks.schema = 'unknown';
     }
 
     try {
@@ -77,25 +149,34 @@ export function buildServer(pool?: Pool, redisClient?: Redis) {
     }
 
     const healthy = Object.values(checks).every((v) => v === 'ok');
-    return { status: healthy ? 'healthy' : 'degraded', checks };
+
+    return {
+      status: healthy ? 'healthy' : 'degraded',
+      checks,
+      ...(missingTables.length > 0 ? { missingTables } : {}),
+    };
   });
 
   // --- Flags CRUD ---
 
-  app.post<{ Body: CreateFlagInput }>('/flags', async (request, reply) => {
-    try {
-      const flag = await store.create(request.body);
-      await auditStore.log({
-        entityType: 'flag',
-        entityId: flag.id,
-        action: 'created',
-        changes: request.body as unknown as Record<string, unknown>,
-      });
-      reply.code(201).send(flag);
-    } catch (err) {
-      reply.code(409).send({ error: (err as Error).message });
+  app.post<{ Body: CreateFlagInput }>(
+    '/flags',
+    { schema: { body: createFlagBodySchema } },
+    async (request, reply) => {
+      try {
+        const flag = await store.create(request.body);
+        await auditStore.log({
+          entityType: 'flag',
+          entityId: flag.id,
+          action: 'created',
+          changes: request.body as unknown as Record<string, unknown>,
+        });
+        return reply.code(201).send(flag);
+      } catch (err) {
+        return sendError(request, reply, err, 'Failed to create flag');
+      }
     }
-  });
+  );
 
   app.get('/flags', async () => {
     return store.getAll();
@@ -124,7 +205,7 @@ export function buildServer(pool?: Pool, redisClient?: Redis) {
         });
         return flag;
       } catch (err) {
-        reply.code(404).send({ error: (err as Error).message });
+        return sendError(request, reply, err, 'Failed to update flag');
       }
     }
   );
@@ -190,7 +271,7 @@ export function buildServer(pool?: Pool, redisClient?: Redis) {
         });
         return flag;
       } catch (err) {
-        reply.code(404).send({ error: (err as Error).message });
+        return sendError(request, reply, err, 'Failed to update targeting rules');
       }
     }
   );
@@ -208,27 +289,31 @@ export function buildServer(pool?: Pool, redisClient?: Redis) {
         });
         return flag;
       } catch (err) {
-        reply.code(404).send({ error: (err as Error).message });
+        return sendError(request, reply, err, 'Failed to update rollout');
       }
     }
   );
 
   // --- Segments ---
 
-  app.post<{ Body: CreateSegmentInput }>('/segments', async (request, reply) => {
-    try {
-      const segment = await segmentStore.create(request.body);
-      await auditStore.log({
-        entityType: 'segment',
-        entityId: segment.id,
-        action: 'created',
-        changes: request.body as unknown as Record<string, unknown>,
-      });
-      reply.code(201).send(segment);
-    } catch (err) {
-      reply.code(409).send({ error: (err as Error).message });
+  app.post<{ Body: CreateSegmentInput }>(
+    '/segments',
+    { schema: { body: createSegmentBodySchema } },
+    async (request, reply) => {
+      try {
+        const segment = await segmentStore.create(request.body);
+        await auditStore.log({
+          entityType: 'segment',
+          entityId: segment.id,
+          action: 'created',
+          changes: request.body as unknown as Record<string, unknown>,
+        });
+        return reply.code(201).send(segment);
+      } catch (err) {
+        return sendError(request, reply, err, 'Failed to create segment');
+      }
     }
-  });
+  );
 
   app.get('/segments', async () => {
     return segmentStore.getAll();
@@ -256,7 +341,7 @@ export function buildServer(pool?: Pool, redisClient?: Redis) {
         });
         return segment;
       } catch (err) {
-        reply.code(404).send({ error: (err as Error).message });
+        return sendError(request, reply, err, 'Failed to update segment');
       }
     }
   );
