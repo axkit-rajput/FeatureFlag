@@ -450,5 +450,15 @@ export function buildServer(pool?: Pool, redisClient?: Redis) {
     });
   });
 
+  // --- SPA Fallback ---
+  // Any GET request that doesn't match an API route gets the dashboard's
+  // index.html so client-side routing works on page refresh / direct navigation.
+  app.setNotFoundHandler(async (request, reply) => {
+    if (request.method === 'GET' && !isApiRoute(request.url)) {
+      return reply.sendFile('index.html', dashboardDir);
+    }
+    return reply.code(404).send({ error: 'Not Found' });
+  });
+
   return app;
 }
