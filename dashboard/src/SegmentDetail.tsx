@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useParams, Link, useNavigate, useLocation } from 'react-router-dom';
-import { apiFetch } from './api';
+import { apiFetch, readErrorMessage } from './api';
 
 interface SegmentCondition {
   attribute: string;
@@ -37,7 +37,7 @@ function SegmentDetail() {
     try {
       setLoading(true);
       const response = await apiFetch(`/segments/${id}`);
-      if (!response.ok) throw new Error(`Request failed: ${response.status}`);
+      if (!response.ok) throw new Error(await readErrorMessage(response, 'Request failed'));
 
       const data = await response.json();
       setSegment(data);
@@ -82,7 +82,7 @@ function SegmentDetail() {
         body: JSON.stringify({ conditions }),
       });
 
-      if (!response.ok) throw new Error(`Request failed: ${response.status}`);
+      if (!response.ok) throw new Error(await readErrorMessage(response, 'Request failed'));
 
       const updated = await response.json();
       setSegment(updated);
@@ -101,7 +101,7 @@ function SegmentDetail() {
 
     try {
       const response = await apiFetch(`/segments/${segment.id}`, { method: 'DELETE' });
-      if (!response.ok) throw new Error(`Request failed: ${response.status}`);
+      if (!response.ok) throw new Error(await readErrorMessage(response, 'Request failed'));
       navigate('/segments');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to delete segment');
