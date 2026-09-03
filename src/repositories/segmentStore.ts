@@ -1,5 +1,12 @@
 import { Pool } from 'pg';
 import { CreateSegmentInput, Segment, SegmentCondition } from '../types';
+import {
+  ConflictError,
+  NotFoundError,
+  PG_INVALID_TEXT_REPRESENTATION,
+  PG_UNIQUE_VIOLATION,
+  pgErrorCode,
+} from '../errors';
 
 interface SegmentRow {
   id: string;
@@ -30,8 +37,8 @@ export class SegmentStore {
       );
       return rowToSegment(result.rows[0]);
     } catch (err) {
-      if ((err as { code?: string }).code === '23505') {
-        throw new Error(`Segment with name "${input.name}" already exists`, { cause: err });
+      if (pgErrorCode(err) === PG_UNIQUE_VIOLATION) {
+        throw new ConflictError(`Segment with name "${input.name}" already exists`, { cause: err });
       }
       throw err;
     }
@@ -54,7 +61,7 @@ export class SegmentStore {
       const result = await this.pool.query('DELETE FROM segments WHERE id = $1', [id]);
       return (result.rowCount ?? 0) > 0;
     } catch (err) {
-      if ((err as { code?: string }).code === '22P02') {
+      if (pgErrorCode(err) === PG_INVALID_TEXT_REPRESENTATION) {
         return false;
       }
       throw err;
@@ -65,21 +72,40 @@ export class SegmentStore {
     id: string,
     changes: Partial<Pick<Segment, 'name'> & { conditions: SegmentCondition[] }>
   ): Promise<Segment> {
-    const existing = await this.pool.query<SegmentRow>('SELECT * FROM segments WHERE id = $1', [
-      id,
-    ]);
-    if (!existing.rows[0]) {
-      throw new Error(`Segment with id "${id}" not found`);
+    const existing = await this.findRowById(id);
+    if (!existing) {
+      throw new NotFoundError(`Segment with id "${id}" not found`);
     }
 
-    const current = rowToSegment(existing.rows[0]);
+    const current = rowToSegment(existing);
     const newName = changes.name ?? current.name;
     const newConditions = changes.conditions ?? current.conditions;
 
-    const result = await this.pool.query<SegmentRow>(
-      `UPDATE segments SET name = $1, conditions = $2, updated_at = now() WHERE id = $3 RETURNING *`,
-      [newName, JSON.stringify(newConditions), id]
-    );
-    return rowToSegment(result.rows[0]);
+    try {
+      const result = await this.pool.query<SegmentRow>(
+        `UPDATE segments SET name = $1, conditions = $2, updated_at = now() WHERE id = $3 RETURNING *`,
+        [newName, JSON.stringify(newConditions), id]
+      );
+      return rowToSegment(result.rows[0]);
+    } catch (err) {
+      if (pgErrorCode(err) === PG_UNIQUE_VIOLATION) {
+        throw new ConflictError(`Segment with name "${newName}" already exists`, { cause: err });
+      }
+      throw err;
+    }
+  }
+
+  private async findRowById(id: string): Promise<SegmentRow | undefined> {
+    try {
+      const result = await this.pool.query<SegmentRow>('SELECT * FROM segments WHERE id = $1', [
+        id,
+      ]);
+      return result.rows[0];
+    } catch (err) {
+      if (pgErrorCode(err) === PG_INVALID_TEXT_REPRESENTATION) {
+        return undefined;
+      }
+      throw err;
+    }
   }
 }
