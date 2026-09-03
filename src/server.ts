@@ -1,5 +1,7 @@
+import path from 'path';
 import Fastify from 'fastify';
 import type { FastifyReply, FastifyRequest } from 'fastify';
+import fastifyStatic from '@fastify/static';
 import cors from '@fastify/cors';
 import { Pool } from 'pg';
 import Redis from 'ioredis';
@@ -85,9 +87,41 @@ export function buildServer(pool?: Pool, redisClient?: Redis) {
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
   });
 
+  // Serve the dashboard SPA (built Vite output) as static files.
+  // The dashboard/dist directory is copied alongside the backend at deploy time.
+  const dashboardDir = path.join(__dirname, '..', 'dashboard', 'dist');
+  app.register(fastifyStatic, {
+    root: dashboardDir,
+    prefix: '/',
+    wildcard: false,
+  });
+
+  // Known API route prefixes — everything else is a dashboard SPA route.
+  const apiPrefixes = [
+    '/health',
+    '/flags',
+    '/evaluate',
+    '/segments',
+    '/outcomes',
+    '/experiments',
+    '/audit-log',
+    '/stream',
+  ];
+
+  function isApiRoute(url: string): boolean {
+    return apiPrefixes.some((p) => url === p || url.startsWith(p + '/') || url.startsWith(p + '?'));
+  }
+
   app.addHook('preHandler', async (request, reply) => {
-    // Skip auth for health check and CORS preflight
-    if (request.url === '/health' || request.method === 'OPTIONS') return;
+    // Skip auth for CORS preflight
+    if (request.method === 'OPTIONS') return;
+
+    // Skip auth for dashboard static assets and SPA routes
+    if (!isApiRoute(request.url)) return;
+
+    // Skip auth for health check
+    if (request.url === '/health') return;
+
     const providedKey = request.headers['x-api-key'];
     if (providedKey !== config.apiKey) {
       // Returning the reply is how an async hook interrupts the lifecycle.
