@@ -10,7 +10,7 @@ import {
   useLocation,
 } from 'react-router-dom';
 
-import { apiFetch } from './api';
+import { apiFetch, readErrorMessage } from './api';
 
 interface TargetingRule {
   attribute: string;
@@ -74,7 +74,7 @@ function FlagDetail() {
     try {
       setLoading(true);
       const response = await apiFetch(`/flags/${id}`);
-      if (!response.ok) throw new Error(`Request failed: ${response.status}`);
+      if (!response.ok) throw new Error(await readErrorMessage(response, 'Request failed'));
 
       const data = await response.json();
       setFlag(data);
@@ -105,7 +105,7 @@ function FlagDetail() {
         body: JSON.stringify({ enabled: !flag.enabled }),
       });
 
-      if (!response.ok) throw new Error(`Request failed: ${response.status}`);
+      if (!response.ok) throw new Error(await readErrorMessage(response, 'Request failed'));
 
       const updated = await response.json();
       setFlag(updated);
@@ -131,7 +131,7 @@ function FlagDetail() {
         }),
       });
 
-      if (!response.ok) throw new Error(`Request failed: ${response.status}`);
+      if (!response.ok) throw new Error(await readErrorMessage(response, 'Request failed'));
 
       const updated = await response.json();
       setFlag(updated);
@@ -174,7 +174,7 @@ function FlagDetail() {
         body: JSON.stringify({ rules }),
       });
 
-      if (!response.ok) throw new Error(`Request failed: ${response.status}`);
+      if (!response.ok) throw new Error(await readErrorMessage(response, 'Request failed'));
 
       const updated = await response.json();
       setFlag(updated);
@@ -192,7 +192,7 @@ function FlagDetail() {
 
     try {
       const response = await apiFetch(`/flags/${flag.id}`, { method: 'DELETE' });
-      if (!response.ok) throw new Error(`Request failed: ${response.status}`);
+      if (!response.ok) throw new Error(await readErrorMessage(response, 'Request failed'));
       navigate('/dashboard');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to delete flag');
