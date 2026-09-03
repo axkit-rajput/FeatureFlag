@@ -6,6 +6,13 @@ import {
   RolloutConfig,
   TargetingRule,
 } from '../types';
+import {
+  ConflictError,
+  NotFoundError,
+  PG_INVALID_TEXT_REPRESENTATION,
+  PG_UNIQUE_VIOLATION,
+  pgErrorCode,
+} from '../errors';
 
 interface FlagRow {
   id: string;
@@ -46,8 +53,8 @@ export class PgFlagStore implements FlagRepository {
       );
       return rowToFlagConfig(result.rows[0]);
     } catch (err) {
-      if ((err as { code?: string }).code === '23505') {
-        throw new Error(`Flag with key "${input.key}" already exists`, { cause: err });
+      if (pgErrorCode(err) === PG_UNIQUE_VIOLATION) {
+        throw new ConflictError(`Flag with key "${input.key}" already exists`, { cause: err });
       }
       throw err;
     }
@@ -58,7 +65,7 @@ export class PgFlagStore implements FlagRepository {
       const result = await this.pool.query<FlagRow>('SELECT * FROM flags WHERE id = $1', [id]);
       return result.rows[0] ? rowToFlagConfig(result.rows[0]) : undefined;
     } catch (err) {
-      if ((err as { code?: string }).code === '22P02') {
+      if (pgErrorCode(err) === PG_INVALID_TEXT_REPRESENTATION) {
         return undefined;
       }
       throw err;
@@ -81,7 +88,7 @@ export class PgFlagStore implements FlagRepository {
   ): Promise<FlagConfig> {
     const existing = await this.getById(id);
     if (!existing) {
-      throw new Error(`Flag with id "${id}" not found`);
+      throw new NotFoundError(`Flag with id "${id}" not found`);
     }
 
     const merged = { ...existing, ...changes };
@@ -94,29 +101,59 @@ export class PgFlagStore implements FlagRepository {
   }
 
   async setRules(id: string, rules: TargetingRule[]): Promise<FlagConfig> {
-    const result = await this.pool.query<FlagRow>(
+    const result = await this.queryById<FlagRow>(
       `UPDATE flags SET rules = $1, updated_at = now() WHERE id = $2 RETURNING *`,
-      [JSON.stringify(rules), id]
+      [JSON.stringify(rules), id],
+      id
     );
-    if (!result.rows[0]) {
-      throw new Error(`Flag with id "${id}" not found`);
-    }
-    return rowToFlagConfig(result.rows[0]);
+    return rowToFlagConfig(result);
   }
 
   async setRollout(id: string, rollout: RolloutConfig | null): Promise<FlagConfig> {
-    const result = await this.pool.query<FlagRow>(
+    const result = await this.queryById<FlagRow>(
       `UPDATE flags SET rollout = $1, updated_at = now() WHERE id = $2 RETURNING *`,
-      [rollout ? JSON.stringify(rollout) : null, id]
+      [rollout ? JSON.stringify(rollout) : null, id],
+      id
     );
-    if (!result.rows[0]) {
-      throw new Error(`Flag with id "${id}" not found`);
+    return rowToFlagConfig(result);
+  }
+
+  /**
+   * Runs a single-row UPDATE keyed by flag id. A malformed uuid makes Postgres
+   * raise 22P02, which means "no such flag" just as much as an empty result set.
+   */
+  private async queryById<T extends FlagRow>(
+    sql: string,
+    values: unknown[],
+    id: string
+  ): Promise<T> {
+    let rows: T[];
+
+    try {
+      rows = (await this.pool.query<T>(sql, values)).rows;
+    } catch (err) {
+      if (pgErrorCode(err) === PG_INVALID_TEXT_REPRESENTATION) {
+        throw new NotFoundError(`Flag with id "${id}" not found`, { cause: err });
+      }
+      throw err;
     }
-    return rowToFlagConfig(result.rows[0]);
+
+    if (!rows[0]) {
+      throw new NotFoundError(`Flag with id "${id}" not found`);
+    }
+
+    return rows[0];
   }
 
   async delete(id: string): Promise<boolean> {
-    const result = await this.pool.query('DELETE FROM flags WHERE id = $1', [id]);
-    return (result.rowCount ?? 0) > 0;
+    try {
+      const result = await this.pool.query('DELETE FROM flags WHERE id = $1', [id]);
+      return (result.rowCount ?? 0) > 0;
+    } catch (err) {
+      if (pgErrorCode(err) === PG_INVALID_TEXT_REPRESENTATION) {
+        return false;
+      }
+      throw err;
+    }
   }
 }
