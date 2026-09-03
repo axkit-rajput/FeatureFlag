@@ -100,6 +100,44 @@ describe('Flag API', () => {
     expect(response.statusCode).toBe(409);
   });
 
+  it('rejects a missing or empty key with 400, not 409', async () => {
+    const missing = await app.inject({
+      method: 'POST',
+      url: '/flags',
+      payload: { description: 'no key at all' },
+      headers: authHeaders,
+    });
+    expect(missing.statusCode).toBe(400);
+
+    const empty = await app.inject({
+      method: 'POST',
+      url: '/flags',
+      payload: { key: '' },
+      headers: authHeaders,
+    });
+    expect(empty.statusCode).toBe(400);
+  });
+
+  it('accepts the extra fields the dashboard sends', async () => {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/flags',
+      payload: { key: 'from-dashboard', description: 'd', enabled: false, rolloutPercentage: 0 },
+      headers: authHeaders,
+    });
+
+    expect(response.statusCode).toBe(201);
+    expect(JSON.parse(response.body).key).toBe('from-dashboard');
+  });
+
+  it('reports schema state on GET /health', async () => {
+    const response = await app.inject({ method: 'GET', url: '/health' });
+
+    const body = JSON.parse(response.body);
+    expect(body.checks.schema).toBe('ok');
+    expect(body.status).toBe('healthy');
+  });
+
   it('lists all flags via GET /flags', async () => {
     await app.inject({
       method: 'POST',
