@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { Modal } from './Modal';
-import { apiFetch } from './api';
+import { apiFetch, readErrorMessage } from './api';
 
 interface FeatureFlag {
   id: string;
@@ -37,7 +37,7 @@ function App() {
       const response = await apiFetch('/flags');
 
       if (!response.ok) {
-        throw new Error(`Request failed: ${response.status}`);
+        throw new Error(await readErrorMessage(response, 'Failed to load feature flags'));
       }
 
       const data = await response.json();
@@ -86,19 +86,11 @@ function App() {
         }),
       });
 
-      if (response.status === 409) {
-        const body = await response.json();
-
-        setCreateError(
-          body.error ??
-            'A flag with that key already exists.'
-        );
-
-        return;
-      }
-
       if (!response.ok) {
-        throw new Error(`Request failed: ${response.status}`);
+        // Covers 400 (invalid key), 409 (duplicate) and 500 (server/database)
+        // alike — the API always explains itself in the body.
+        setCreateError(await readErrorMessage(response, 'Failed to create feature flag'));
+        return;
       }
 
       setNewKey('');
@@ -132,7 +124,9 @@ function App() {
         body: JSON.stringify({ enabled: !flag.enabled }),
       });
 
-      if (!response.ok) throw new Error(`Request failed: ${response.status}`);
+      if (!response.ok) {
+        throw new Error(await readErrorMessage(response, 'Failed to toggle flag'));
+      }
 
       const updated = await response.json();
       setFlags((prev) =>
@@ -148,7 +142,9 @@ function App() {
 
     try {
       const response = await apiFetch(`/flags/${flag.id}`, { method: 'DELETE' });
-      if (!response.ok) throw new Error(`Request failed: ${response.status}`);
+      if (!response.ok) {
+        throw new Error(await readErrorMessage(response, 'Failed to delete flag'));
+      }
 
       setFlags((prev) => prev.filter((f) => f.id !== flag.id));
     } catch (err) {
